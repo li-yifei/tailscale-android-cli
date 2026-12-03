@@ -1671,11 +1671,37 @@ var ubntIPRules = []netlink.Rule{
 // scope; this mark predicate does not reproduce their entire policy.
 const androidVPNSkipMask = (tsconst.LinuxBypassMarkNum & tsconst.LinuxFwmarkMaskNum) | 0x10000 | 0x20000
 
+// androidRouteRulePriorityFile stores an optional custom ip-rule priority
+// (10000..31999) for Android's fallback table-52 rule (default 13001).
+// Setting e.g. 26500 places table 52 after Android's Wi-Fi local_network /
+// wlan_local rules (20000..26000) so same-subnet Wi-Fi LAN traffic stays local
+// while remote subnet routes and exit nodes still use tailscale0.
+var androidRouteRulePriorityFile = "/data/adb/shellscaled/route-rule-priority"
+
+const (
+	defaultAndroidFallbackRulePref = 13001
+	minAndroidFallbackRulePref     = 10000
+	maxAndroidFallbackRulePref     = 31999
+)
+
+func androidFallbackRulePriority() int {
+	if runtime.GOOS == "android" {
+		if data, err := os.ReadFile(androidRouteRulePriorityFile); err == nil {
+			if pref, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil &&
+				pref >= minAndroidFallbackRulePref && pref <= maxAndroidFallbackRulePref {
+				return pref - 5200
+			}
+		}
+	}
+	return defaultAndroidFallbackRulePref - 5200
+}
+
 // androidIPRules leaves Android's per-network tables and VPN UID policy intact.
 // Tailnet addresses take precedence over a normal VPN (12500); other
 // Tailscale routes, including an exit node's default routes, are a fallback
-// at priority 13001. Android VPN priorities can include subpriorities, so
-// this fixed priority does not establish universal VPN coexistence.
+// at androidFallbackRulePriority() + 5200 (default 13001). Android VPN
+// priorities can include subpriorities, so this priority does not establish
+// universal VPN coexistence.
 // Nothing is exempted by source address: a
 // flow opened before an exit node was selected moves to table 52 as well, as
 // with an in-place route update of an Android VPN.
@@ -1683,18 +1709,22 @@ func androidIPRules() []netlink.Rule {
 	return []netlink.Rule{
 		{Priority: 7300, Dst: netipx.PrefixIPNet(netip.MustParsePrefix("100.64.0.0/10")), Mask: tsconst.LinuxFwmarkMaskNum, Table: tailscaleRouteTable.Num},
 		{Priority: 7300, Dst: netipx.PrefixIPNet(netip.MustParsePrefix("fd7a:115c:a1e0::/48")), Mask: tsconst.LinuxFwmarkMaskNum, Table: tailscaleRouteTable.Num},
-		{Priority: 7801, Mask: androidVPNSkipMask, Table: tailscaleRouteTable.Num},
+		{Priority: androidFallbackRulePriority(), Mask: androidVPNSkipMask, Table: tailscaleRouteTable.Num},
 	}
 }
 
 // androidLegacyIPRules are rule shapes installed by earlier releases
-// (android-v1.104.4-r5 and earlier). They are only deleted, so an upgrade or
-// a crashed daemon does not leave the old catch-all beside the new
-// same-priority rule.
+// (android-v1.104.4-r5 and earlier) or the default fallback priority when a
+// custom priority is configured. They are only deleted, so an upgrade or
+// priority change does not leave stale rules behind.
 func androidLegacyIPRules() []netlink.Rule {
-	return []netlink.Rule{
+	rules := []netlink.Rule{
 		{Priority: 7801, Invert: true, Mark: tsconst.LinuxBypassMarkNum & tsconst.LinuxFwmarkMaskNum, Mask: tsconst.LinuxFwmarkMaskNum, Table: tailscaleRouteTable.Num},
 	}
+	if androidFallbackRulePriority() != defaultAndroidFallbackRulePref-5200 {
+		rules = append(rules, netlink.Rule{Priority: defaultAndroidFallbackRulePref - 5200, Mask: androidVPNSkipMask, Table: tailscaleRouteTable.Num})
+	}
+	return rules
 }
 
 // ipRulesToDelete is ipRules plus any legacy shapes this platform cleans up.
@@ -1862,6 +1892,17 @@ func (r *linuxRouter) delIPRules() error {
 			}
 			if err != nil && errAcc == nil {
 				errAcc = err
+			}
+		}
+		if runtime.GOOS == "android" {
+			if existing, err := netlink.RuleList(family.netlinkInt()); err == nil {
+				for _, ru := range existing {
+					if ru.Table == tailscaleRouteTable.Num && ru.Dst == nil && !ru.Invert &&
+						ru.Mark == 0 && ru.Mask == androidVPNSkipMask &&
+						ru.Priority >= minAndroidFallbackRulePref && ru.Priority <= maxAndroidFallbackRulePref {
+						_ = netlink.RuleDel(&ru)
+					}
+				}
 			}
 		}
 	}
