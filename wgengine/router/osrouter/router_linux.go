@@ -97,6 +97,11 @@ type linuxRouter struct {
 	// ipPolicyPrefBase is the base priority at which ip rules are installed.
 	ipPolicyPrefBase int
 
+	// routeRulePriority is the last Android table-52 fallback priority
+	// applied by Up or Set. It lets Set detect a Shellscaled priority change
+	// even when the route prefixes themselves are unchanged.
+	routeRulePriority int
+
 	cmd commandRunner
 	nfr linuxfw.NetfilterRunner
 
@@ -389,6 +394,9 @@ func (r *linuxRouter) Up() error {
 	if err := r.addIPRules(); err != nil {
 		return fmt.Errorf("adding IP rules: %w", err)
 	}
+	if runtime.GOOS == "android" {
+		r.routeRulePriority = androidFallbackRulePriority() + r.ipPolicyPrefBase
+	}
 	if err := r.upInterface(); err != nil {
 		return fmt.Errorf("bringing interface up: %w", err)
 	}
@@ -457,6 +465,13 @@ func (r *linuxRouter) Set(cfg *router.Config) error {
 	var errs []error
 	if cfg == nil {
 		cfg = &shutdownConfig
+	}
+	if runtime.GOOS == "android" && cfg.RouteRulePriority != 0 && cfg.RouteRulePriority != r.routeRulePriority {
+		if err := r.addIPRules(); err != nil {
+			errs = append(errs, fmt.Errorf("reinstalling Android policy rules: %w", err))
+		} else {
+			r.routeRulePriority = cfg.RouteRulePriority
+		}
 	}
 
 	if cfg.NetfilterKind != r.netfilterKind {

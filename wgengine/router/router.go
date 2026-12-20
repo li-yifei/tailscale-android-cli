@@ -138,6 +138,13 @@ type Config struct {
 	// the router must not remove them as stale addresses.
 	ServiceAddrs []netip.Prefix
 
+	// RouteRulePriority is the effective Android fallback policy-rule
+	// priority for table 52. Zero keeps the platform default and is ignored
+	// on non-Android systems. It is part of the router configuration so a
+	// change made by the Shellscaled WebUI forces the OS router to reinstall
+	// its policy rules even when the Tailscale routes themselves are unchanged.
+	RouteRulePriority int
+
 	// SNATSubnetRoutes enables SNAT for traffic to local subnets.
 	// Implemented on Linux (iptables/nftables) and FreeBSD (PF).
 	SNATSubnetRoutes bool

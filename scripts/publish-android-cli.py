@@ -12,7 +12,7 @@ import re
 import shutil
 import subprocess
 
-REPOSITORY = "KyuubiRan/tailscale-android-cli"
+REPOSITORY = "li-yifei/tailscale-android-cli"
 
 
 def digest(path):

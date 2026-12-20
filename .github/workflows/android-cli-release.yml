@@ -15,7 +15,7 @@ concurrency:
 jobs:
   release:
     if: >-
-      github.repository == 'KyuubiRan/tailscale-android-cli' &&
+      github.repository == 'li-yifei/tailscale-android-cli' &&
       (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -91,7 +91,7 @@ jobs:
       - name: Check out the matching module branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: KyuubiRan/Shellscaled
+          repository: li-yifei/Shellscaled
           ref: ${{ github.ref_name }}
           path: module-sync
           fetch-depth: 0

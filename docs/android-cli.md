@@ -94,7 +94,7 @@ CI uses the hosted Ubuntu 24.04 runner's preinstalled NDK `30.0.16248370` and fa
 
 All three assets are uploaded to a draft and checked for completeness before publication. Existing release tags and assets are never overwritten. A retry reuses a verified published release and its original manifest, then retries module synchronization. An interrupted draft can resume missing uploads if its existing asset hashes match; conflicting assets require a new workflow run.
 
-After publication, the workflow checks out the corresponding `main` or `dev` branch of `KyuubiRan/Shellscaled`, runs its `scripts/ci-release.py sync` command, and pushes the source/version update. The module repository's own workflow then publishes its matching release. Repeating the same CLI release does not advance the module revision again.
+After publication, the workflow checks out the corresponding `main` or `dev` branch of `li-yifei/Shellscaled`, runs its `scripts/ci-release.py sync` command, and pushes the source/version update. The module repository's own workflow then publishes its matching release. Repeating the same CLI release does not advance the module revision again.
 
 Set `SHELLSCALED_SYNC_KEY` to a dedicated SSH deploy key with write access only to the module repository. Set the `RELEASE_AUTHOR_NAME` and `RELEASE_AUTHOR_EMAIL` repository variables for the synchronization commit. Personal access tokens and personal signing keys are not used. Missing configuration fails clearly after the CLI release is available; rerun that workflow after correcting it to retry synchronization.
 
