@@ -300,6 +300,9 @@ func TestAndroidNetlinkRules(t *testing.T) {
 			stale := androidIPRules()[2]
 			stale.Family = f
 			stale.Priority = pref
+			// The Android ip command may omit FRA_FWMARK for a zero mark.
+			// tailscale/netlink represents that form with Mark == -1.
+			stale.Mark = -1
 			stale.Goto, stale.Flow, stale.SuppressIfgroup, stale.SuppressPrefixlen = -1, -1, -1, -1
 			if err := netlink.RuleAdd(&stale); err != nil {
 				t.Fatalf("add stale fallback rule at %d: %v", pref, err)
