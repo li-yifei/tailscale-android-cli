@@ -1931,7 +1931,11 @@ func (r *linuxRouter) delIPRules() error {
 					if ru.Table == tailscaleRouteTable.Num && ru.Dst == nil && !ru.Invert &&
 						ru.Mark == 0 && ru.Mask == androidVPNSkipMask &&
 						ru.Priority >= minAndroidFallbackRulePref && ru.Priority <= maxAndroidFallbackRulePref {
-						_ = netlink.RuleDel(&ru)
+						ru.Family = family.netlinkInt()
+						if err := netlink.RuleDel(&ru); err != nil &&
+							!errors.Is(err, errENOENT) && errAcc == nil {
+							errAcc = err
+						}
 					}
 				}
 			}

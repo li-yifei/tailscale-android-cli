@@ -278,7 +278,8 @@ func TestAndroidNetlinkRules(t *testing.T) {
 		}
 		var out []netlink.Rule
 		for _, ru := range rules {
-			if ru.Priority >= base+7000 && ru.Priority < base+8000 {
+			if ru.Table == tailscaleRouteTable.Num &&
+				ru.Priority >= minAndroidFallbackRulePref && ru.Priority <= maxAndroidFallbackRulePref {
 				out = append(out, ru)
 			}
 		}
@@ -294,6 +295,15 @@ func TestAndroidNetlinkRules(t *testing.T) {
 		legacy.Goto, legacy.Flow, legacy.SuppressIfgroup, legacy.SuppressPrefixlen = -1, -1, -1, -1
 		if err := netlink.RuleAdd(&legacy); err != nil {
 			t.Fatalf("add legacy rule: %v", err)
+		}
+		for _, pref := range []int{26500, 31500} {
+			stale := androidIPRules()[2]
+			stale.Family = f
+			stale.Priority = pref
+			stale.Goto, stale.Flow, stale.SuppressIfgroup, stale.SuppressPrefixlen = -1, -1, -1, -1
+			if err := netlink.RuleAdd(&stale); err != nil {
+				t.Fatalf("add stale fallback rule at %d: %v", pref, err)
+			}
 		}
 	}
 	if err := r.addIPRules(); err != nil {
@@ -325,6 +335,15 @@ func TestAndroidNetlinkRules(t *testing.T) {
 			}) {
 				t.Errorf("family %d: missing rule pref %d dst %v", f, w.Priority+base, w.Dst)
 			}
+		}
+		fallbacks := make([]netlink.Rule, 0)
+		for _, ru := range got {
+			if ru.Dst == nil && !ru.Invert && ru.Mark == 0 && ru.Mask == androidVPNSkipMask {
+				fallbacks = append(fallbacks, ru)
+			}
+		}
+		if len(fallbacks) != 1 || fallbacks[0].Priority != defaultAndroidFallbackRulePref {
+			t.Errorf("family %d: fallback rules after cleanup = %+v", f, fallbacks)
 		}
 	}
 	if err := r.delIPRules(); err != nil {
