@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -183,6 +184,59 @@ func TestAndroidIPCommandRules(t *testing.T) {
 	}
 	if want := []string{"-4 pref 13001 from all fwmark 0x0/0x10000 lookup 1003"}; !slices.Equal(fake.rules, want) {
 		t.Errorf("rules after del: %q, want only the foreign rule", fake.rules)
+	}
+}
+
+func TestAndroidIPCommandPriorityChangeRemovesOldFallback(t *testing.T) {
+	oldFile := androidRouteRulePriorityFile
+	androidRouteRulePriorityFile = t.TempDir() + "/route-rule-priority"
+	defer func() { androidRouteRulePriorityFile = oldFile }()
+
+	r, fake := newAndroidCommandRouter(t)
+	writePriority := func(value string) {
+		if err := os.WriteFile(androidRouteRulePriorityFile, []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want int) {
+		var got []string
+		for _, rule := range fake.rules {
+			if strings.Contains(rule, "fwmark 0x0/0x10030000 table 52") {
+				got = append(got, rule)
+			}
+		}
+		wantRules := []string{
+			"-4 pref " + strconv.Itoa(want) + " fwmark 0x0/0x10030000 table 52",
+			"-6 pref " + strconv.Itoa(want) + " fwmark 0x0/0x10030000 table 52",
+		}
+		if !slices.Equal(got, wantRules) {
+			t.Fatalf("fallback rules = %q, want %q", got, wantRules)
+		}
+	}
+	if err := r.addIPRules(); err != nil {
+		t.Fatal(err)
+	}
+	check(13001)
+	writePriority("26500")
+	if err := r.addIPRules(); err != nil {
+		t.Fatal(err)
+	}
+	check(26500)
+	// Simulate rules left by older custom settings or an interrupted update.
+	fake.rules = append(fake.rules,
+		"-4 pref 30000 fwmark 0x0/0x10030000 table 52",
+		"-6 pref 30000 fwmark 0x0/0x10030000 table 52",
+	)
+	writePriority("31500")
+	if err := r.addIPRules(); err != nil {
+		t.Fatal(err)
+	}
+	check(31500)
+	for _, rule := range fake.rules {
+		if strings.Contains(rule, "fwmark 0x0/0x10030000 table 52") &&
+			!strings.Contains(rule, "pref 31500") {
+			t.Errorf("stale fallback rule remains: %q", rule)
+		}
 	}
 }
 

@@ -1704,8 +1704,8 @@ const androidVPNSkipMask = (tsconst.LinuxBypassMarkNum & tsconst.LinuxFwmarkMask
 
 // androidRouteRulePriorityFile stores an optional custom ip-rule priority
 // (10000..31999) for Android's fallback table-52 rule (default 13001).
-// Setting e.g. 26500 places table 52 after Android's Wi-Fi local_network /
-// wlan_local rules (20000..26000) so same-subnet Wi-Fi LAN traffic stays local
+// Setting e.g. 31500 places table 52 after Android's Wi-Fi local_network /
+// wlan_local rules (20000..31000) so same-subnet Wi-Fi LAN traffic stays local
 // while remote subnet routes and exit nodes still use tailscale0.
 var androidRouteRulePriorityFile = "/data/adb/shellscaled/route-rule-priority"
 
@@ -1982,9 +1982,56 @@ func (r *linuxRouter) delIPRulesWithIPCommand() error {
 			}
 			rg.Run(args...)
 		}
+		if runtime.GOOS == "android" {
+			// A priority override can change between two calls to addIPRules.
+			// The configured rule list only names the new priority, so deleting
+			// it above can leave older custom fallback rules behind. Enumerate
+			// the live rules and remove every matching table-52 fallback rule.
+			for _, line := range strings.Split(string(rg.Output("ip", family.dashArg(), "rule", "show")), "\n") {
+				priority, ok := androidFallbackRuleFromIPOutput(line)
+				if ok {
+					rg.Run("ip", family.dashArg(), "rule", "del", "pref", strconv.Itoa(priority))
+				}
+			}
+		}
 	}
 
 	return rg.ErrAcc
+}
+
+func androidFallbackRuleFromIPOutput(line string) (int, bool) {
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return 0, false
+	}
+	hasTable52 := false
+	hasFallbackMark := false
+	priority := 0
+	for i, field := range fields {
+		switch field {
+		case "lookup", "table":
+			if i+1 < len(fields) && fields[i+1] == "52" {
+				hasTable52 = true
+			}
+		case "fwmark":
+			if i+1 < len(fields) && (fields[i+1] == "0x0/0x10030000" || fields[i+1] == "0x0") {
+				hasFallbackMark = true
+			}
+		case "to", "not":
+			return 0, false
+		case "pref":
+			if i+1 < len(fields) {
+				priority, _ = strconv.Atoi(fields[i+1])
+			}
+		}
+		if strings.HasSuffix(field, ":") {
+			priority, _ = strconv.Atoi(strings.TrimSuffix(field, ":"))
+		}
+	}
+	if priority < minAndroidFallbackRulePref || priority > maxAndroidFallbackRulePref || !hasTable52 || !hasFallbackMark {
+		return 0, false
+	}
+	return priority, true
 }
 
 // addSNATRule adds a netfilter rule to SNAT traffic destined for

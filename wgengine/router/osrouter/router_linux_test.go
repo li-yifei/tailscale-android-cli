@@ -1144,6 +1144,17 @@ func (o *fakeOS) run(args ...string) error {
 		*ls = append(*ls, rest)
 		sort.Strings(*ls)
 	case "del":
+		if args[1] == "rule" {
+			fields := strings.Fields(rest)
+			if len(fields) == 3 && fields[1] == "pref" {
+				for i, el := range *ls {
+					if strings.HasPrefix(el, fields[0]+" pref "+fields[2]+" ") {
+						*ls = append((*ls)[:i], (*ls)[i+1:]...)
+						return nil
+					}
+				}
+			}
+		}
 		found := false
 		for i, el := range *ls {
 			if el == rest {
@@ -1176,6 +1187,9 @@ func (o *fakeOS) run(args ...string) error {
 
 func (o *fakeOS) output(args ...string) ([]byte, error) {
 	got := strings.Join(args, " ")
+	if strings.HasSuffix(got, "rule show") && (strings.Contains(got, "ip -4 ") || strings.Contains(got, "ip -6 ")) {
+		return []byte(strings.Join(o.rules, "\n")), nil
+	}
 
 	if dev, ok := strings.CutPrefix(got, "ip -oneline addr show dev "); ok {
 		// Render o.ips (entries look like "<cidr> dev <ifname>") in a simplified
