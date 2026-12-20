@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/gaissmai/bart"
+	"github.com/tailscale/wireguard-go/device"
 	"go4.org/mem"
 	"go4.org/netipx"
 	"golang.org/x/net/dns/dnsmessage"
@@ -401,7 +402,7 @@ type LocalBackend struct {
 	// peerWGState is the current non-zero WireGuard session state per peer,
 	// keyed by stable node ID for delivery on the IPN bus.
 	// Entries are added/updated by [LocalBackend.handlePeerWireGuardState]
-	// and removed when wireguard-go reports [wgengine.PeerWireGuardStateNone]
+	// and removed when wireguard-go reports [device.PeerSessionNone]
 	// (including the synthetic None fired by wireguard-go's RemovePeer path
 	// when a peer is removed from the WG config).
 	peerWGState map[tailcfg.StableNodeID]ipn.PeerState
@@ -1676,6 +1677,7 @@ func (b *LocalBackend) populatePeerStatusLocked(sb *ipnstate.StatusBuilder) {
 	}
 	exitNodeID := b.pm.CurrentPrefs().ExitNodeID()
 	blankHostinfo := new(tailcfg.Hostinfo).View()
+	lastProtocols := cn.PeerLastProtocols()
 	for _, p := range cn.Peers() {
 		tailscaleIPs := make([]netip.Addr, 0, p.Addresses().Len())
 		for i := range p.Addresses().Len() {
@@ -1703,7 +1705,11 @@ func (b *LocalBackend) populatePeerStatusLocked(sb *ipnstate.StatusBuilder) {
 			SSH_HostKeys:    hostinfo.SSH_HostKeys().AsSlice(),
 			Location:        hostinfo.Location().AsStruct(),
 			Capabilities:    p.Capabilities().AsSlice(),
+			Protocol:        b.peerWGState[p.StableID()].Protocol,
 		}
+		// The current session comes first, so that LastProtocol
+		// is never empty while Protocol is set.
+		ps.LastProtocol = cmp.Or(ps.Protocol, lastProtocols[p.Key()])
 		for _, f := range b.extHost.Hooks().SetPeerStatus {
 			f(ps, p, cn)
 		}
@@ -6196,16 +6202,23 @@ func (b *LocalBackend) NetMapWithPeers() *netmap.NetworkMap {
 // not call back into wireguard-go. Acquiring b.mu here can deadlock with
 // LocalBackend operations that hold b.mu while waiting for wireguard-go to make
 // progress.
-func (b *LocalBackend) onPeerWireGuardState(peerKey key.NodePublic, state wgengine.PeerWireGuardState) {
-	st := peerWireGuardStateFromEngine(state)
+func (b *LocalBackend) onPeerWireGuardState(peerKey key.NodePublic, si device.PeerSessionInfo) {
+	st := peerWireGuardStateFromDevice(si.State)
+	var protocol string
+	if si.State == device.PeerSessionEstablished {
+		protocol = ipnstate.ProtocolWireGuardV1
+		if si.Hybrid {
+			protocol = ipnstate.ProtocolWireGuardV1TSPQHybridV1
+		}
+	}
 	// 10ms granularity is plenty for diagnostics and keeps the JSON form short.
 	at := b.clock.Now().Round(10 * time.Millisecond)
 	b.peerWGStateQueue.Add(func() {
-		b.handlePeerWireGuardState(peerKey, st, at)
+		b.handlePeerWireGuardState(peerKey, st, protocol, at)
 	})
 }
 
-func (b *LocalBackend) handlePeerWireGuardState(peerKey key.NodePublic, st ipn.PeerWireGuardState, at time.Time) {
+func (b *LocalBackend) handlePeerWireGuardState(peerKey key.NodePublic, st ipn.PeerWireGuardState, protocol string, at time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -6225,6 +6238,9 @@ func (b *LocalBackend) handlePeerWireGuardState(peerKey key.NodePublic, st ipn.P
 		id = peer.StableID()
 	}
 
+	if st == ipn.PeerWireGuardStateEstablished {
+		b.currentNode().SetPeerLastProtocol(peerKey, protocol)
+	}
 	if st == ipn.PeerWireGuardStateNone {
 		old, ok := b.peerWGState[id]
 		if !ok {
@@ -6234,24 +6250,31 @@ func (b *LocalBackend) handlePeerWireGuardState(peerKey key.NodePublic, st ipn.P
 		delete(b.peerWGStableIDByKey, peerKey)
 		addPeerWGStateMetric(old.PeerWireGuardState, -1)
 	} else {
-		old := b.peerWGState[id].PeerWireGuardState
-		if old == st {
-			return
-		}
-		if old != ipn.PeerWireGuardStateNone {
-			addPeerWGStateMetric(old, -1)
+		old := b.peerWGState[id]
+		if old.PeerWireGuardState == st {
+			if old.Protocol == protocol {
+				return
+			}
+			// The peer rekeyed and stays in the same state.
+			at = old.PeerWireGuardStateAt
+		} else {
+			if old.PeerWireGuardState != ipn.PeerWireGuardStateNone {
+				addPeerWGStateMetric(old.PeerWireGuardState, -1)
+			}
+			addPeerWGStateMetric(st, 1)
 		}
 		mak.Set(&b.peerWGState, id, ipn.PeerState{
 			PeerWireGuardState:   st,
 			PeerWireGuardStateAt: at,
+			Protocol:             protocol,
 		})
 		mak.Set(&b.peerWGStableIDByKey, peerKey, id)
-		addPeerWGStateMetric(st, 1)
 	}
 	b.sendToLocked(ipn.Notify{
 		PeerState: map[tailcfg.StableNodeID]ipn.PeerState{id: {
 			PeerWireGuardState:   st,
 			PeerWireGuardStateAt: at,
+			Protocol:             protocol,
 		}},
 	}, allClients)
 }
@@ -6267,18 +6290,18 @@ func addPeerWGStateMetric(state ipn.PeerWireGuardState, delta int64) {
 	}
 }
 
-func peerWireGuardStateFromEngine(state wgengine.PeerWireGuardState) ipn.PeerWireGuardState {
+func peerWireGuardStateFromDevice(state device.PeerSessionState) ipn.PeerWireGuardState {
 	switch state {
-	case wgengine.PeerWireGuardStateNone:
+	case device.PeerSessionNone:
 		return ipn.PeerWireGuardStateNone
-	case wgengine.PeerWireGuardStateHandshake:
+	case device.PeerSessionHandshake:
 		return ipn.PeerWireGuardStateHandshake
-	case wgengine.PeerWireGuardStateEstablished:
+	case device.PeerSessionEstablished:
 		return ipn.PeerWireGuardStateEstablished
-	case wgengine.PeerWireGuardStateExpired:
+	case device.PeerSessionExpired:
 		return ipn.PeerWireGuardStateExpired
 	default:
-		panic(fmt.Sprintf("unexpected wgengine.PeerWireGuardState %d", state))
+		panic(fmt.Sprintf("unexpected wireguard-go PeerSessionState %d", state))
 	}
 }
 
@@ -7022,9 +7045,15 @@ func (b *LocalBackend) routerConfigLocked(cfg *wgcfg.Config, prefs ipn.PrefsView
 	}
 	for vip := range vipServiceIPs {
 		if (vip.Is4() && v4) || (vip.Is6() && v6) {
-			rs.Routes = append(rs.Routes, netip.PrefixFrom(vip, vip.BitLen()))
+			p := netip.PrefixFrom(vip, vip.BitLen())
+			rs.Routes = append(rs.Routes, p)
+			rs.ServiceAddrs = append(rs.ServiceAddrs, p)
 		}
 	}
+	// The loop above fills rs.ServiceAddrs in map iteration order, which
+	// varies between calls. Sort it, because router.Config.Equal compares
+	// slices in order.
+	slices.SortFunc(rs.ServiceAddrs, netip.Prefix.Compare)
 
 	// Get any extra Routes an extension may want installed.
 	if extensionRoutesFx, ok := b.extHost.hooks.ExtraRouterConfigRoutes.GetOk(); ok {
