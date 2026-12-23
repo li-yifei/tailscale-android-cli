@@ -36,16 +36,27 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def sdk_ndks(sdk):
+    """Prefer the highest numeric revision, keeping custom directories as fallbacks."""
+    def version_key(path):
+        name = path.name
+        if re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", name):
+            return tuple(map(int, name.split("."))), name
+        return (), name
+
+    return sorted((sdk / "ndk").glob("*"), key=version_key, reverse=True)
+
+
 def installed_ndk():
     explicit = os.environ.get("ANDROID_NDK_HOME") or os.environ.get("ANDROID_NDK_ROOT")
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     candidates = [Path(explicit)] if explicit else []
     if sdk:
-        candidates += sorted((Path(sdk) / "ndk").glob("*"), reverse=True)
+        candidates += sdk_ndks(Path(sdk))
     if not candidates:
         adb = shutil.which("adb")
         if adb:
-            candidates += sorted((Path(adb).resolve().parents[1] / "ndk").glob("*"), reverse=True)
+            candidates += sdk_ndks(Path(adb).resolve().parents[1])
     for ndk in candidates:
         for compiler in (ndk / "toolchains/llvm/prebuilt").glob("*/bin/aarch64-linux-android23-clang"):
             properties = (ndk / "source.properties").read_text()
